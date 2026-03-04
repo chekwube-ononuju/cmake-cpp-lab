@@ -90,7 +90,7 @@ jobs:
       run: |
         ccache -s
         echo "Cache hit rate:"
-        ccache -s | grep "cache hit rate"
+        ccache -s | grep "cache hit rate" || echo "No cache hit rate data available yet"
 
     - name: Run tests
       run: |
