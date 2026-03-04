@@ -1,0 +1,63 @@
+name: Docker Build
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  docker-build:
+    name: Build Docker Image
+    runs-on: ubuntu-22.04
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Set up Docker Buildx
+      uses: docker/setup-buildx-action@v3
+
+    - name: Build Docker image (runtime)
+      run: |
+        docker build \
+          --target runtime \
+          --tag cmake-cpp-lab:runtime \
+          --cache-from type=gha \
+          --cache-to type=gha,mode=max \
+          .
+
+    - name: Build Docker image (dev)
+      run: |
+        docker build \
+          --target dev \
+          --tag cmake-cpp-lab:dev \
+          --cache-from type=gha \
+          --cache-to type=gha,mode=max \
+          .
+
+    - name: Test runtime image
+      run: |
+        echo "Testing runtime image..."
+        docker run --rm cmake-cpp-lab:runtime
+
+    - name: Test CLI in runtime image
+      run: |
+        echo "Testing CLI in runtime image..."
+        echo "exit" | docker run --rm -i cmake-cpp-lab:runtime cli
+
+    - name: Export Docker image
+      if: github.event_name == 'push'
+      run: |
+        docker save cmake-cpp-lab:runtime | gzip > cmake-cpp-lab-runtime.tar.gz
+        docker save cmake-cpp-lab:dev | gzip > cmake-cpp-lab-dev.tar.gz
+
+    - name: Upload Docker images
+      if: github.event_name == 'push'
+      uses: actions/upload-artifact@v4
+      with:
+        name: docker-images
+        path: |
+          cmake-cpp-lab-runtime.tar.gz
+          cmake-cpp-lab-dev.tar.gz

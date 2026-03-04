@@ -1,0 +1,140 @@
+name: Flake Detection
+
+on:
+  push:
+    branches: [ main, develop ]
+  pull_request:
+    branches: [ main, develop ]
+  workflow_dispatch:
+  schedule:
+    # Run nightly to catch intermittent failures
+    - cron: '0 2 * * *'
+
+jobs:
+  flake-check:
+    name: Detect Flaky Tests
+    runs-on: ubuntu-22.04
+    strategy:
+      matrix:
+        run: [1, 2, 3, 4, 5]
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Install dependencies
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y build-essential cmake ninja-build
+
+    - name: Configure CMake
+      run: cmake --preset=ci
+
+    - name: Build
+      run: cmake --build build/ci --parallel $(nproc)
+
+    - name: Run tests (Attempt ${{ matrix.run }})
+      id: test
+      continue-on-error: true
+      run: |
+        cd build/ci
+        ctest --output-on-failure --verbose 2>&1 | tee test-output-${{ matrix.run }}.log
+        echo "TEST_RESULT=$?" >> $GITHUB_OUTPUT
+
+    - name: Upload test logs
+      uses: actions/upload-artifact@v4
+      if: always()
+      with:
+        name: test-logs-run-${{ matrix.run }}
+        path: build/ci/test-output-${{ matrix.run }}.log
+
+    - name: Save test result
+      if: always()
+      run: |
+        echo "${{ steps.test.outputs.TEST_RESULT }}" > test-result-${{ matrix.run }}.txt
+
+    - name: Upload test result
+      uses: actions/upload-artifact@v4
+      if: always()
+      with:
+        name: test-result-${{ matrix.run }}
+        path: test-result-${{ matrix.run }}.txt
+
+  analyze-flakes:
+    name: Analyze Flake Results
+    runs-on: ubuntu-22.04
+    needs: flake-check
+    if: always()
+
+    steps:
+    - name: Download all test results
+      uses: actions/download-artifact@v4
+      with:
+        pattern: test-result-*
+        merge-multiple: true
+
+    - name: Analyze flakes
+      run: |
+        echo "# Flake Detection Report" > flake-report.md
+        echo "" >> flake-report.md
+        echo "## Test Results Across 5 Runs" >> flake-report.md
+        echo "" >> flake-report.md
+
+        PASS_COUNT=0
+        FAIL_COUNT=0
+
+        for i in 1 2 3 4 5; do
+          if [ -f "test-result-${i}.txt" ]; then
+            RESULT=$(cat test-result-${i}.txt)
+            if [ "$RESULT" -eq "0" ]; then
+              echo "- Run ${i}: ✅ PASS" >> flake-report.md
+              PASS_COUNT=$((PASS_COUNT + 1))
+            else
+              echo "- Run ${i}: ❌ FAIL (exit code: ${RESULT})" >> flake-report.md
+              FAIL_COUNT=$((FAIL_COUNT + 1))
+            fi
+          fi
+        done
+
+        echo "" >> flake-report.md
+        echo "## Summary" >> flake-report.md
+        echo "- Passed: ${PASS_COUNT}/5" >> flake-report.md
+        echo "- Failed: ${FAIL_COUNT}/5" >> flake-report.md
+
+        if [ $FAIL_COUNT -gt 0 ] && [ $PASS_COUNT -gt 0 ]; then
+          FLAKE_RATE=$(echo "scale=2; ${FAIL_COUNT} * 100 / 5" | bc)
+          echo "- Flake rate: ${FLAKE_RATE}%" >> flake-report.md
+          echo "" >> flake-report.md
+          echo "⚠️ **FLAKY TESTS DETECTED**: Some tests passed and some failed across runs." >> flake-report.md
+        elif [ $FAIL_COUNT -eq 5 ]; then
+          echo "- Flake rate: 0%" >> flake-report.md
+          echo "" >> flake-report.md
+          echo "❌ **CONSISTENT FAILURES**: All test runs failed. This is likely a real bug, not a flake." >> flake-report.md
+        else
+          echo "- Flake rate: 0%" >> flake-report.md
+          echo "" >> flake-report.md
+          echo "✅ **ALL TESTS PASSED**: No flakes detected." >> flake-report.md
+        fi
+
+        cat flake-report.md
+
+    - name: Upload flake report
+      uses: actions/upload-artifact@v4
+      with:
+        name: flake-report
+        path: flake-report.md
+
+    - name: Comment on PR (if applicable)
+      if: github.event_name == 'pull_request'
+      uses: actions/github-script@v7
+      with:
+        script: |
+          const fs = require('fs');
+          const report = fs.readFileSync('flake-report.md', 'utf8');
+
+          github.rest.issues.createComment({
+            issue_number: context.issue.number,
+            owner: context.repo.owner,
+            repo: context.repo.repo,
+            body: report
+          });

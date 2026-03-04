@@ -1,0 +1,133 @@
+name: CI Build and Test
+
+on:
+  push:
+    branches: [ main, develop ]
+  pull_request:
+    branches: [ main, develop ]
+  workflow_dispatch:
+
+env:
+  BUILD_TYPE: Release
+  CCACHE_DIR: ${{ github.workspace }}/.ccache
+
+jobs:
+  build-and-test:
+    name: Build and Test
+    runs-on: ubuntu-22.04
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Install dependencies
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y build-essential cmake ccache ninja-build
+
+    - name: Setup ccache
+      uses: hendrikmuhs/ccache-action@v1.2
+      with:
+        key: ${{ runner.os }}-build
+        max-size: 500M
+
+    - name: Cache CMake build
+      uses: actions/cache@v4
+      with:
+        path: |
+          build/ci
+          !build/ci/**/*.o
+        key: ${{ runner.os }}-cmake-${{ hashFiles('**/CMakeLists.txt', 'CMakePresets.json') }}
+        restore-keys: |
+          ${{ runner.os }}-cmake-
+
+    - name: Configure CMake (Cold Build)
+      run: |
+        echo "::group::Configure CMake"
+        START_TIME=$(date +%s)
+        cmake --preset=ci
+        END_TIME=$(date +%s)
+        CONFIGURE_TIME=$((END_TIME - START_TIME))
+        echo "CONFIGURE_TIME=${CONFIGURE_TIME}" >> $GITHUB_ENV
+        echo "::endgroup::"
+        echo "Configure time: ${CONFIGURE_TIME}s"
+
+    - name: Build (First Pass)
+      run: |
+        echo "::group::Build"
+        START_TIME=$(date +%s)
+        cmake --build build/ci --parallel $(nproc)
+        END_TIME=$(date +%s)
+        COLD_BUILD_TIME=$((END_TIME - START_TIME))
+        echo "COLD_BUILD_TIME=${COLD_BUILD_TIME}" >> $GITHUB_ENV
+        echo "::endgroup::"
+        echo "Cold build time: ${COLD_BUILD_TIME}s"
+
+    - name: Show ccache statistics (after cold build)
+      run: |
+        ccache -s
+        echo "CCACHE_COLD_STATS<<EOF" >> $GITHUB_ENV
+        ccache -s >> $GITHUB_ENV
+        echo "EOF" >> $GITHUB_ENV
+
+    - name: Clean build artifacts (keep cache)
+      run: |
+        cd build/ci
+        make clean
+
+    - name: Build (Warm Cache)
+      run: |
+        echo "::group::Warm Build"
+        START_TIME=$(date +%s)
+        cmake --build build/ci --parallel $(nproc)
+        END_TIME=$(date +%s)
+        WARM_BUILD_TIME=$((END_TIME - START_TIME))
+        echo "WARM_BUILD_TIME=${WARM_BUILD_TIME}" >> $GITHUB_ENV
+        echo "::endgroup::"
+        echo "Warm build time: ${WARM_BUILD_TIME}s"
+
+    - name: Show ccache statistics (after warm build)
+      run: |
+        ccache -s
+        echo "Cache hit rate:"
+        ccache -s | grep "cache hit rate"
+
+    - name: Run tests
+      run: |
+        cd build/ci
+        ctest --output-on-failure --verbose
+
+    - name: Upload build artifacts
+      uses: actions/upload-artifact@v4
+      if: always()
+      with:
+        name: build-artifacts
+        path: |
+          build/ci/app
+          build/ci/cli
+          build/ci/unit_tests
+          build/ci/integration_tests
+
+    - name: Generate build report
+      if: always()
+      run: |
+        echo "# Build Performance Report" > build-report.md
+        echo "" >> build-report.md
+        echo "## Timing" >> build-report.md
+        echo "- Configure time: ${CONFIGURE_TIME}s" >> build-report.md
+        echo "- Cold build time: ${COLD_BUILD_TIME}s" >> build-report.md
+        echo "- Warm build time: ${WARM_BUILD_TIME}s" >> build-report.md
+        echo "- Speedup: $(echo "scale=2; ${COLD_BUILD_TIME} / ${WARM_BUILD_TIME}" | bc)x" >> build-report.md
+        echo "" >> build-report.md
+        echo "## ccache Statistics" >> build-report.md
+        echo '```' >> build-report.md
+        ccache -s >> build-report.md
+        echo '```' >> build-report.md
+        cat build-report.md
+
+    - name: Upload build report
+      uses: actions/upload-artifact@v4
+      if: always()
+      with:
+        name: build-report
+        path: build-report.md

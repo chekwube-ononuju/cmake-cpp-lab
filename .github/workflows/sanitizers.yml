@@ -1,0 +1,84 @@
+name: Sanitizers
+
+on:
+  push:
+    branches: [ main, develop ]
+  pull_request:
+    branches: [ main, develop ]
+  workflow_dispatch:
+
+jobs:
+  asan-ubsan:
+    name: AddressSanitizer + UndefinedBehaviorSanitizer
+    runs-on: ubuntu-22.04
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Install dependencies
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y build-essential cmake ninja-build
+
+    - name: Configure with sanitizers
+      run: cmake --preset=sanitizers
+
+    - name: Build with sanitizers
+      run: cmake --build build/sanitizers --parallel $(nproc)
+
+    - name: Run tests with sanitizers
+      env:
+        ASAN_OPTIONS: detect_leaks=1:check_initialization_order=1:strict_init_order=1
+        UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+      run: |
+        cd build/sanitizers
+        ctest --output-on-failure --verbose
+
+    - name: Upload sanitizer logs
+      uses: actions/upload-artifact@v4
+      if: failure()
+      with:
+        name: sanitizer-logs
+        path: |
+          build/sanitizers/Testing/Temporary/LastTest.log
+
+  # Optional: Thread Sanitizer (can be slow, run separately)
+  tsan:
+    name: ThreadSanitizer (Optional)
+    runs-on: ubuntu-22.04
+    if: github.event_name == 'workflow_dispatch'
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Install dependencies
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y build-essential cmake ninja-build
+
+    - name: Configure with TSan
+      run: |
+        cmake -B build/tsan \
+          -DCMAKE_BUILD_TYPE=Debug \
+          -DCMAKE_CXX_FLAGS="-fsanitize=thread -g" \
+          -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=thread"
+
+    - name: Build with TSan
+      run: cmake --build build/tsan --parallel $(nproc)
+
+    - name: Run tests with TSan
+      env:
+        TSAN_OPTIONS: second_deadlock_stack=1
+      run: |
+        cd build/tsan
+        ctest --output-on-failure --verbose
+
+    - name: Upload TSan logs
+      uses: actions/upload-artifact@v4
+      if: failure()
+      with:
+        name: tsan-logs
+        path: |
+          build/tsan/Testing/Temporary/LastTest.log
